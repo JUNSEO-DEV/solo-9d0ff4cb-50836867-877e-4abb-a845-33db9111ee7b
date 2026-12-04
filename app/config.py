@@ -19,5 +19,9 @@ class Config:
     DEFAULT_ROUND_QUOTA = int(os.environ.get("DEFAULT_ROUND_QUOTA", "20000"))
     DEFAULT_REPORT_QUOTA = int(os.environ.get("DEFAULT_REPORT_QUOTA", "8000"))
 
+    # Public base URL shown on the replay page. Empty = derive from the
+    # incoming request Host (works behind the docker-compose port mapping).
+    REPLAY_BASE_URL = os.environ.get("REPLAY_BASE_URL", "")
+
     HOST = os.environ.get("HOST", "0.0.0.0")
     PORT = int(os.environ.get("PORT", "8000"))

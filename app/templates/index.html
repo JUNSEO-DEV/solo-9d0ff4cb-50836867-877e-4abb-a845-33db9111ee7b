@@ -92,6 +92,40 @@
   </form>
 </section>
 {% endif %}
+
+<section class="card" style="margin-top:16px">
+  <h2>🔁 本地 5xx 故障回放（最近 {{ recent_replays|length }} 个）</h2>
+  {% if recent_replays %}
+  <table>
+    <thead>
+      <tr><th>回放</th><th>源报表</th><th>方法</th><th>路径</th>
+        <th>样本用量</th><th>创建时间</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for rp in recent_replays %}
+      <tr>
+        <td>#{{ rp.id }}</td>
+        <td><a href="{{ url_for('dashboard.report_detail', report_id=rp.report_id) }}">报表 #{{ rp.report_id }}</a></td>
+        <td><span class="tag run">{{ rp.method }}</span></td>
+        <td><code>{{ rp.path }}</code></td>
+        <td>{{ rp.used }} / {{ rp.total }} 已领</td>
+        <td class="muted">{{ rp.created_at }}</td>
+        <td><a href="{{ url_for('replay.replay_page', replay_id=rp.id) }}">打开回放控制台 →</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted" style="margin-top:8px">
+    回放从已完成报表的详情中按「方法 + 路径」创建；每个回放独立计数，不影响原报表与额度。
+  </p>
+  {% else %}
+  <p class="muted">
+    还没有回放。先在上方启动并等待一份报表完成，进入
+    <a href="{{ url_for('dashboard.index') }}">报表详情</a>
+    （或打开历史轮次里的已完成报表），在「本地故障回放」卡片中选定方法和路径即可创建。
+  </p>
+  {% endif %}
+</section>
 {% endblock %}
 
 {% block script %}

@@ -51,6 +51,23 @@ CREATE TABLE IF NOT EXISTS report_payload (
     detail_json TEXT   NOT NULL,
     created_at  TEXT   NOT NULL
 );
+
+-- One row = one local 5xx replay bound to a (method, path) group of a saved
+-- report detail. samples_json keeps the matched detail rows ordered by log id
+-- ascending (old -> new); used is the durable claim cursor (mirrors the
+-- in-process runtime). Replay never writes to report_run / round_quota.
+CREATE TABLE IF NOT EXISTS replay_session (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id    INTEGER NOT NULL REFERENCES report_run(id),
+    method       TEXT    NOT NULL,              -- selected request method
+    path         TEXT    NOT NULL,              -- selected request path
+    created_at   TEXT    NOT NULL,
+    total        INTEGER NOT NULL,              -- matched sample count
+    used         INTEGER NOT NULL DEFAULT 0,      -- samples already claimed
+    samples_json TEXT    NOT NULL               -- matched rows, id ASC order
+);
+
+CREATE INDEX IF NOT EXISTS idx_replay_report ON replay_session(report_id);
 """
 
 # NOTE: deliberately NO index on access_log(status). A full table scan keeps

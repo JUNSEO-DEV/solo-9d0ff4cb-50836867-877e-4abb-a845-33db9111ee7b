@@ -4,8 +4,9 @@ from __future__ import annotations
 from flask import Flask
 
 from .config import Config
-from .database import close_db, get_db, init_db, seed_access_log
+from .database import close_db, init_db, seed_access_log
 from .quota import QuotaManager
+from .replay import ReplayManager, replay_bp
 from .runner import ReportRunner
 
 
@@ -22,20 +23,24 @@ def create_app(config_object: type[Config] = Config) -> Flask:
 
     quota = QuotaManager(app)
     runner = ReportRunner(app, quota)
+    replay = ReplayManager(app)
     app.extensions["quota"] = quota
     app.extensions["runner"] = runner
+    app.extensions["replay"] = replay
 
-    # Make sure an active round exists for first use.
+    # Make sure an active round exists for first use; load persisted replays.
     with app.app_context():
         if quota.get_active_round() is None:
             quota.start_round(
                 app.config["DEFAULT_ROUND_QUOTA"],
                 app.config["DEFAULT_REPORT_QUOTA"],
             )
+        replay.load_all()
 
     app.teardown_appcontext(close_db)
 
     from .routes import bp
     app.register_blueprint(bp)
+    app.register_blueprint(replay_bp)
 
     return app

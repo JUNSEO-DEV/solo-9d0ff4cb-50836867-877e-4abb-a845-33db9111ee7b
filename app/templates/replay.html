@@ -1,0 +1,307 @@
+{% extends "base.html" %}
+{% block title %}回放 #{{ s.id }} · {{ s.method }} {{ s.path }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>
+    🔁 本地 5xx 回放 #{{ s.id }}
+    <span class="state-badge state-{{ s.state if s.state is defined else 'ready' }}" id="state-badge">
+      {% if s.used >= s.total %}样本用尽{% elif s.active >= max_in_flight %}已满员{% elif s.active > 0 %}回放中{% elif s.used > 0 %}可继续试发{% else %}待命中{% endif %}
+    </span>
+  </h2>
+  <div class="stat-line">
+    <span class="stat-pill">源报表：<a href="{{ url_for('dashboard.report_detail', report_id=s.report_id) }}">#{{ s.report_id }}</a></span>
+    <span class="stat-pill">方法：<b style="color:var(--run)">{{ s.method }}</b></span>
+    <span class="stat-pill">路径：<code>{{ s.path }}</code></span>
+    <span class="stat-pill">创建于 {{ s.created_at }}</span>
+  </div>
+  <p class="muted">
+    匹配样本共 <b>{{ s.total }}</b> 条，按日志编号<b>从旧到新（id 升序）</b>领取；
+    每个回放最多同时处理 <b>{{ max_in_flight }}</b> 笔；请求等满所领样本的记录耗时后，
+    返回该记录的<b>原始状态码</b>。成功响应本身就是 5xx（如 500/502/503/504），属预期。
+  </p>
+</section>
+
+<section class="card" style="margin-top:16px">
+  <h2>本地 HTTP 回放地址（交给调用方 / curl / 压测脚本）</h2>
+  <div class="url-box">
+    <code id="hit-url">{{ hit_url }}</code>
+    <button class="btn-copy" type="button" data-copy="{{ hit_url }}">复制地址</button>
+  </div>
+  <div style="margin-top:12px">
+    <label>立即模式（满员立即返回 429 重试提示，不排队）</label>
+    <pre class="curl" id="curl-now">{{ curl_now }}</pre>
+    <button class="btn-copy copy-mini" type="button" data-copy="{{ curl_now }}">复制 curl</button>
+  </div>
+  <div style="margin-top:12px">
+    <label>排队模式（满员时等空位至多 {{ max_wait_ms }}ms；超时仍返回 429，不消耗样本）</label>
+    <pre class="curl" id="curl-wait">{{ curl_wait }}</pre>
+    <button class="btn-copy copy-mini" type="button" data-copy="{{ curl_wait }}">复制 curl</button>
+  </div>
+  <p class="muted" style="margin-top:10px">
+    也可以用任意 HTTP 客户端并发请求该地址：方法必须是 <b>{{ s.method }}</b>，
+    路径必须与上方一致；方法/路径不匹配会返回明确的 JSON 错误且不消耗样本。
+  </p>
+</section>
+
+<div class="grid two" style="margin-top:16px">
+  <section class="card">
+    <h2>样本用量（实时）</h2>
+    <div class="stat-line">
+      <span class="stat-pill">总样本 <b id="stat-total">{{ s.total }}</b></span>
+      <span class="stat-pill">已领出 <b id="stat-used">{{ s.used }}</b></span>
+      <span class="stat-pill">剩余 <b id="stat-remaining">{{ s.total - s.used }}</b></span>
+      <span class="stat-pill">处理中 <b id="stat-active">0</b> / {{ max_in_flight }}</span>
+    </div>
+    <div class="bar" id="sample-bar-wrap">
+      <i id="sample-bar" style="width: {{ (s.used / s.total * 100) if s.total else 0 }}%"></i>
+    </div>
+    <p class="muted" style="margin-top:8px">
+      “已领出”= 已获准并分配样本的请求数（含正在 sleep 的）；样本一经领出不退，客户端断开也不退回。
+      <span id="poll-state"></span>
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>网页试发（并发）</h2>
+    <div class="trial-controls">
+      <button class="btn-primary" type="button" id="fire-now">▶ 试发 1 笔（立即）</button>
+      <button class="btn-wait" type="button" id="fire-wait">⏳ 试发 1 笔（排队≤{{ max_wait_ms }}ms）</button>
+    </div>
+    <div class="trial-controls" style="margin-top:10px">
+      <label for="burst-n" style="margin:0">并发笔数</label>
+      <select id="burst-n">
+        <option>2</option><option selected>4</option><option>6</option><option>8</option>
+      </select>
+      <button class="btn-burst" type="button" id="burst-now">⚡ 并发试发（立即模式）</button>
+      <button class="btn-burst" type="button" id="burst-wait">⚡ 并发试发（排队模式）</button>
+    </div>
+    <p class="muted" style="margin-top:8px">
+      同时发出多笔时，最多 2 笔获准并领取样本；短耗时样本的请求会先返回（结果按实际到达顺序追加）。
+      立即模式下其余请求立刻收到 429 重试提示且不消耗样本；排队模式下它们最多等 500ms。
+    </p>
+  </section>
+</div>
+
+<section class="card" style="margin-top:16px">
+  <h2>试发结果（按响应实际到达顺序）</h2>
+  <table>
+    <thead><tr>
+      <th>到达#</th><th>模式</th><th>HTTP 状态</th><th>领到的样本 / 错误码</th>
+      <th>服务端等待</th><th>客户端耗时</th><th>说明</th>
+    </tr></thead>
+    <tbody id="results-body">
+      <tr><td colspan="7" class="muted">还没有试发。点击上方按钮，或用 curl 并发请求回放地址。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card" style="margin-top:16px">
+  <h2>匹配样本队列（日志编号旧 → 新）</h2>
+  <table class="queue">
+    <thead><tr>
+      <th>领取顺序</th><th>日志 id</th><th>时间</th><th>方法</th><th>路径</th>
+      <th>原始状态</th><th>记录耗时</th><th>上游</th><th>状态</th>
+    </tr></thead>
+    <tbody id="queue-body">
+      {% for q in queue %}
+      <tr data-ordinal="{{ q.ordinal }}" class="{% if q.claimed %}claimed{% endif %}">
+        <td>第 {{ q.ordinal }} 条</td>
+        <td><span class="logid">#{{ q.log_id }}</span></td>
+        <td>{{ q.ts }}</td>
+        <td>{{ q.method }}</td>
+        <td><code>{{ q.path }}</code></td>
+        <td><span class="http-code http-5xx">{{ q.status }}</span></td>
+        <td>{{ q.latency_ms }} ms</td>
+        <td>{{ q.upstream }}</td>
+        <td class="q-state">{% if q.claimed %}已领出{% else %}未使用{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card" style="margin-top:16px">
+  <h2>回放事件流</h2>
+  <div class="events" id="events-list">
+    <div class="event"><span class="ts">—</span><span class="text muted">等待事件…</span></div>
+  </div>
+</section>
+
+<section class="card" style="margin-top:16px">
+  <h2>另开回放 / 导航</h2>
+  <div class="btn-row">
+    <form method="post" action="{{ url_for('replay.create_replay') }}" style="display:inline">
+      <input type="hidden" name="report_id" value="{{ s.report_id }}">
+      <input type="hidden" name="method" value="{{ s.method }}">
+      <input type="hidden" name="path" value="{{ s.path }}">
+      <button class="btn-run" type="submit">🔄 再开一个同条件回放（游标从头开始）</button>
+    </form>
+    <a class="btn-primary" style="display:inline-block;padding:10px 14px;border-radius:6px;font-weight:600"
+       href="{{ url_for('dashboard.report_detail', report_id=s.report_id) }}">查看源报表 #{{ s.report_id }}</a>
+    <a style="display:inline-block;padding:10px 14px" href="{{ url_for('dashboard.index') }}">← 返回看板</a>
+  </div>
+  <p class="muted" style="margin-top:10px">
+    新回放拥有独立的样本游标；源报表内容、轮次额度与报表实扣额度均保持不变。
+    {% if source_report %}源报表状态：{{ source_report.status }}，实扣额度 {{ source_report.charged }}。{% endif %}
+  </p>
+</section>
+{% endblock %}
+
+{% block script %}
+<script>
+const RID = {{ s.id }};
+const HIT_URL = {{ hit_url|tojson }};
+const METHOD = {{ s.method|tojson }};
+let arrivalSeq = 0;
+
+function escapeHtml(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function httpClass(status) {
+  if (status >= 500) return 'http-5xx';
+  if (status === 429) return 'http-429';
+  if (status >= 400) return 'http-4xx';
+  return 'http-0';
+}
+
+const STATE_TEXT = {ready:'待命中', running:'回放中', full:'已满员', idle:'可继续试发', exhausted:'样本用尽'};
+
+async function pollStats() {
+  let d;
+  try {
+    const resp = await fetch(`/api/replays/${RID}`, {cache:'no-store'});
+    d = await resp.json();
+  } catch (e) {
+    document.getElementById('poll-state').textContent = '（轮询失败，重试中）';
+    return;
+  }
+  const rp = d.replay;
+  document.getElementById('stat-total').textContent = rp.total;
+  document.getElementById('stat-used').textContent = rp.used;
+  document.getElementById('stat-remaining').textContent = rp.remaining;
+  document.getElementById('stat-active').textContent = rp.active;
+  const badge = document.getElementById('state-badge');
+  badge.textContent = STATE_TEXT[rp.state] || rp.state;
+  badge.className = 'state-badge state-' + rp.state;
+  const pct = rp.total ? Math.min(100, rp.used / rp.total * 100) : 0;
+  const bar = document.getElementById('sample-bar');
+  bar.style.width = pct + '%';
+  document.getElementById('sample-bar-wrap').className =
+    'bar' + (rp.state === 'exhausted' ? ' err' : rp.state === 'full' ? ' warn' : '');
+  document.getElementById('poll-state').textContent = '（最近刷新 ' + new Date().toLocaleTimeString() + '）';
+
+  (d.queue || []).forEach(q => {
+    const tr = document.querySelector(`#queue-body tr[data-ordinal="${q.ordinal}"]`);
+    if (!tr) return;
+    tr.classList.toggle('claimed', q.claimed);
+    const cell = tr.querySelector('.q-state');
+    if (cell) cell.textContent = q.claimed ? '已领出' : '未使用';
+  });
+
+  const list = document.getElementById('events-list');
+  if ((d.events || []).length) {
+    list.innerHTML = d.events.slice().reverse().map(ev =>
+      `<div class="event kind-${escapeHtml(ev.kind)}">
+         <span class="ts">${escapeHtml((ev.ts || '').slice(11, 23))}</span>
+         <span class="text">${escapeHtml(ev.text)}</span>
+       </div>`).join('');
+  }
+}
+
+function clearEmptyHint() {
+  const tbody = document.getElementById('results-body');
+  const hint = tbody.querySelector('td[colspan]');
+  if (hint) tbody.innerHTML = '';
+}
+
+function appendResult(r) {
+  clearEmptyHint();
+  const tbody = document.getElementById('results-body');
+  const tr = document.createElement('tr');
+  let sample = '—', svcWait = '—', msg = '';
+  if (r.data && r.data.ok) {
+    sample = `日志#${r.data.sample.log_id}（第 ${r.data.sample.ordinal}/${r.data.sample.total} 条）`;
+    svcWait = (r.data.timing ? r.data.timing.waited_ms : '—') + ' ms';
+    msg = r.data.message || '';
+  } else if (r.data) {
+    sample = r.data.error || 'error';
+    if (r.data.waited_ms != null) svcWait = r.data.waited_ms + ' ms';
+    msg = r.data.message || '';
+  } else if (r.netErr) {
+    msg = '网络错误：' + r.netErr;
+  }
+  const modeText = r.mode === 'wait' ? '排队≤500ms' : '立即';
+  tr.innerHTML =
+    `<td>${r.seq}</td>` +
+    `<td>${modeText}</td>` +
+    `<td><span class="http-code ${httpClass(r.status)}">${r.status || 'ERR'}</span></td>` +
+    `<td>${escapeHtml(sample)}</td>` +
+    `<td>${escapeHtml(svcWait)}</td>` +
+    `<td>${r.clientMs} ms</td>` +
+    `<td class="result-msg">${escapeHtml(msg)}</td>`;
+  tbody.appendChild(tr);  // DOM order = actual response arrival order
+}
+
+async function fireOne(mode) {
+  const url = HIT_URL + (mode === 'wait' ? '?wait_ms=500' : '');
+  const t0 = performance.now();
+  let status = 0, data = null, netErr = null;
+  try {
+    const resp = await fetch(url, {method: METHOD, cache: 'no-store'});
+    status = resp.status;
+    try { data = await resp.json(); } catch (e) { data = null; }
+  } catch (e) {
+    netErr = String(e);
+  }
+  const clientMs = Math.round(performance.now() - t0);
+  arrivalSeq += 1;
+  appendResult({seq: arrivalSeq, mode, status, data, clientMs, netErr});
+  pollStats();
+}
+
+async function burst(mode) {
+  const n = Math.max(1, parseInt(document.getElementById('burst-n').value, 10) || 4);
+  const buttons = document.querySelectorAll('.trial-controls button');
+  buttons.forEach(b => { b.disabled = true; });
+  try {
+    // All requests are dispatched concurrently; rows land as responses arrive.
+    await Promise.all(Array.from({length: n}, () => fireOne(mode)));
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+    pollStats();
+  }
+}
+
+document.getElementById('fire-now').addEventListener('click', () => fireOne('now'));
+document.getElementById('fire-wait').addEventListener('click', () => fireOne('wait'));
+document.getElementById('burst-now').addEventListener('click', () => burst('now'));
+document.getElementById('burst-wait').addEventListener('click', () => burst('wait'));
+
+document.querySelectorAll('[data-copy]').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const text = btn.getAttribute('data-copy');
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      ta.remove();
+    }
+    const old = btn.textContent;
+    btn.textContent = '已复制 ✓';
+    setTimeout(() => { btn.textContent = old; }, 1200);
+  });
+});
+
+pollStats();
+setInterval(pollStats, 1000);
+</script>
+{% endblock %}

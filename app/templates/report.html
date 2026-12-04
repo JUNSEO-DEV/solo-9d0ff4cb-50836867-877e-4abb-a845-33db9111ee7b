@@ -29,6 +29,48 @@
 </section>
 
 {% if payload %}
+<section class="card" style="margin-top:16px" id="replay-create">
+  <h2>🛠 本地故障回放 · 选定请求方法和路径</h2>
+  <p class="muted">
+    从本报表已保存的 {{ payload|length }} 条最近 5xx 明细中，按
+    <b>请求方法 + 路径</b> 分组创建回放。创建后匹配的明细按<b>日志编号从旧到新
+    （id 升序）</b>逐条领取；每笔获准请求领取下一条样本，等满该记录的耗时后
+    返回<b>原始 HTTP 状态码</b>。每个回放最多同时处理 {{ 2 }} 笔，领短耗时样本的
+    请求可以先返回；满员可立即得到重试提示，或排队等空位至多 500ms；
+    未获准不消耗样本，已领出的样本即使客户端断开也不退回。
+  </p>
+  <table>
+    <thead><tr>
+      <th>方法</th><th>路径</th><th>匹配明细</th><th>原始状态码</th>
+      <th>记录耗时范围</th><th></th>
+    </tr></thead>
+    <tbody>
+      {% for g in groups %}
+      <tr>
+        <td><span class="tag run">{{ g.method }}</span></td>
+        <td><code>{{ g.path }}</code></td>
+        <td><b>{{ g.count }}</b> 条</td>
+        <td>{% for st in g.statuses %}<span class="tag interrupted" style="margin-right:4px">{{ st }}</span>{% endfor %}</td>
+        <td>{{ g.lat_min }}–{{ g.lat_max }} ms</td>
+        <td>
+          <form method="post" action="{{ url_for('replay.create_replay') }}" style="display:inline">
+            <input type="hidden" name="report_id" value="{{ rpt.id }}">
+            <input type="hidden" name="method" value="{{ g.method }}">
+            <input type="hidden" name="path" value="{{ g.path }}">
+            <button class="btn-run" type="submit">创建回放（{{ g.count }} 条样本）</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted" style="margin-top:8px">
+    提示：每次点击都会生成一个<b>独立回放</b>，样本游标从头开始；原报表内容与额度不受任何影响。
+  </p>
+</section>
+{% endif %}
+
+{% if payload %}
 <section class="card" style="margin-top:16px">
   <h2>最近 5xx 请求（明细，{{ payload|length }} 条）</h2>
   <table>

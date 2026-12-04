@@ -27,6 +27,10 @@ def _runner():
     return current_app.extensions["runner"]
 
 
+def _replay():
+    return current_app.extensions["replay"]
+
+
 def _parse_positive_int(form, key: str, label: str) -> int:
     raw = form.get(key, "").strip()
     if not raw.isdigit() or int(raw) <= 0:
@@ -48,6 +52,7 @@ def index():
         reports=reports,
         remaining=remaining,
         active_jobs=_runner().active_count(),
+        recent_replays=_replay().list_sessions(limit=10),
         default_round=current_app.config["DEFAULT_ROUND_QUOTA"],
         default_report=current_app.config["DEFAULT_REPORT_QUOTA"],
         step=current_app.config["SQLITE_PROGRESS_STEP"],
@@ -119,7 +124,39 @@ def report_detail(report_id: int):
     ).fetchone()
     if row:
         payload = json.loads(row["detail_json"])
-    return render_template("report.html", rpt=rpt, rnd=rnd, payload=payload)
+
+    # Group the saved detail rows by (method, path) for the replay picker.
+    # The payload is id DESC (newest first); groups only summarise, the replay
+    # itself re-sorts matched samples by id ASC (old -> new).
+    group_map: dict[tuple[str, str], dict] = {}
+    group_order: list[tuple[str, str]] = []
+    for item in payload:
+        key = (item["method"], item["path"])
+        if key not in group_map:
+            group_map[key] = {
+                "method": item["method"],
+                "path": item["path"],
+                "count": 0,
+                "statuses": set(),
+                "lat_min": item["latency_ms"],
+                "lat_max": item["latency_ms"],
+            }
+            group_order.append(key)
+        g = group_map[key]
+        g["count"] += 1
+        g["statuses"].add(item["status"])
+        g["lat_min"] = min(g["lat_min"], item["latency_ms"])
+        g["lat_max"] = max(g["lat_max"], item["latency_ms"])
+    groups = []
+    for key in group_order:
+        g = group_map[key]
+        g["statuses"] = sorted(g["statuses"])
+        groups.append(g)
+    groups.sort(key=lambda g: (-g["count"], g["method"], g["path"]))
+
+    return render_template(
+        "report.html", rpt=rpt, rnd=rnd, payload=payload, groups=groups
+    )
 
 
 # ----------------------------- JSON API ----------------------------------- #
